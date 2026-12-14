@@ -8,6 +8,7 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  issues: write
 
 jobs:
   check-and-sync:
@@ -28,12 +29,15 @@ jobs:
           php-version: '8.2'
 
       - name: Install dependencies
+        id: install
         run: npm ci
 
       - name: Check upstream updates and regenerate rules
+        id: check_upstream
         run: node scripts/check-upstream.mjs
 
       - name: Create Pull Request if updated
+        id: create_pr
         uses: peter-evans/create-pull-request@v6
         with:
           commit-message: "chore(deps): update @rviscomi/capo.js and sync rules"
@@ -49,3 +53,57 @@ jobs:
           labels: |
             dependencies
             automated-pr
+
+      - name: Open or update issue on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          TITLE="🔴 Sync Upstream Capo Rules Failed"
+          REASON="An unknown error occurred in the Sync Upstream Capo Rules workflow."
+          if [ "${{ steps.install.outcome }}" == "failure" ]; then
+            REASON="Dependency installation (\`npm ci\`) failed."
+          elif [ "${{ steps.check_upstream.outcome }}" == "failure" ]; then
+            REASON="Checking upstream \`@rviscomi/capo.js\` updates, regenerating rules, or running parity/PHP tests failed."
+          elif [ "${{ steps.create_pr.outcome }}" == "failure" ]; then
+            REASON="Creating or updating the sync pull request failed."
+          fi
+
+          EXISTING_ISSUE=$(gh issue list \
+            --state open \
+            --search "in:title \"$TITLE\"" \
+            --json number \
+            --jq '.[0].number // empty')
+
+          if [ -n "$EXISTING_ISSUE" ]; then
+            gh issue comment "$EXISTING_ISSUE" \
+              --body "The workflow failed again: $REASON
+
+          See [workflow run]($RUN_URL) for logs."
+          else
+            gh issue create \
+              --title "$TITLE" \
+              --body "$REASON
+
+          See [workflow run]($RUN_URL) for logs." \
+              --label "bug"
+          fi
+
+      - name: Close failure issue on recovery
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          TITLE="🔴 Sync Upstream Capo Rules Failed"
+          EXISTING_ISSUE=$(gh issue list \
+            --state open \
+            --search "in:title \"$TITLE\"" \
+            --json number \
+            --jq '.[0].number // empty')
+
+          if [ -n "$EXISTING_ISSUE" ]; then
+            gh issue close "$EXISTING_ISSUE" \
+              --comment "Resolved: [workflow run]($RUN_URL) succeeded."
+          fi
